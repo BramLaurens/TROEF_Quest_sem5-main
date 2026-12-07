@@ -1,0 +1,10 @@
+{
+    "c-cpp-flylint.cppcheck.extraArgs": [
+        "--quiet"
+    ],
+    "cmake.sourceDirectory": "C:/Users/freek/OneDrive - Stichting Hogeschool Utrecht/#HU_Documenten/Leerjaar 3/Semester 1/Quest Visualisatie Energienetten/Software/TROEF_Quest_sem5/.pio/libdeps/esp32dev/Adafruit BusIO",
+    "files.associations": {
+        "*.ino": "cpp",
+        "functional": "cpp"
+    }
+}
