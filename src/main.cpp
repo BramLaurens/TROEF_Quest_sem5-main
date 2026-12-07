@@ -19,6 +19,7 @@ TaskHandle_t Task1;
 
 void Task1code(void *pvParameters);
 void print_help();
+void print_versions();
 void poll_serial_commands();
 
 void setup()
@@ -92,7 +93,8 @@ void setup()
 // =====================================================================
 void print_help()
 {
-    Serial.println("[CMD] on | on R G B | off | auto | bright N | status | help");
+    Serial.println("[CMD] on | on R G B | off | auto | bright N | gain N | status | help");
+    Serial.println("[CMD] diagnostics: raw | pin  (pin: reboot the board afterwards)");
 }
 
 void print_status()
@@ -100,15 +102,66 @@ void print_status()
     uint32_t loops1 = led_task_loops;
     delay(1000);
     uint32_t loops2 = led_task_loops;
-    Serial.printf("[STATUS] LED mode: %s | brightness %u\n", led_test_mode ? "TEST" : "auto (model)", led_brightness);
+    Serial.printf("[STATUS] LED mode: %s | brightness %u | gain x%u\n", led_test_mode ? "TEST" : "auto (model)", led_brightness, led_gain);
     Serial.printf("[STATUS] LED task cycles in last 1 s: %u (expect ~4-5; 0 = task stuck/dead)\n", (unsigned)(loops2 - loops1));
     Serial.printf("[STATUS] Last LED update+show took %u us\n", (unsigned)led_show_us);
     Serial.printf("[STATUS] LED task state %d (0 run,1 ready,2 blocked,3 suspended,4 deleted) | stack free %u bytes | loop() on core %d\n",
                   (int)eTaskGetState(Task1), (unsigned)uxTaskGetStackHighWaterMark(Task1), xPortGetCoreID());
+    print_versions();
     Serial.printf("[STATUS] IC_PIN_ROLE (led slang) = %d | free heap %u\n", digitalRead(IC_PIN_ROLE), ESP.getFreeHeap());
     for (byte i = 0; i < max_modules; i++)
-        Serial.printf("[STATUS] Pos %u: object %u | led_array 0x%03X | intensity %u\n",
-                      i, HWconfig[i][0], (unsigned)(led_array[i] & 0xFFF), get_intensity(led_array[i]));
+        Serial.printf("[STATUS] Pos %u: object %u | led_array 0x%03X | intensity %u -> pixel level %u/255\n",
+                      i, HWconfig[i][0], (unsigned)(led_array[i] & 0xFFF), get_intensity(led_array[i]), led_level(get_intensity(led_array[i])));
+}
+
+// =====================================================================
+//  LED hardware diagnostics (bypass the LED task)
+// =====================================================================
+void print_versions()
+{
+    Serial.printf("[DIAG] ESP-IDF %s | Arduino core %d.%d.%d | LED library Adafruit_NeoPixel\n", ESP.getSdkVersion(),
+                  ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
+}
+
+// raw: suspend the LED task, then drive both strips straight from here.
+void diag_raw()
+{
+    vTaskSuspend(Task1);
+    print_versions();
+    Serial.printf("[DIAG] LED task suspended. strip0 pin %u, %u px | strip1 pin %u, %u px\n",
+                  strip0.getPin(), strip0.numPixels(), strip1.getPin(), strip1.numPixels());
+
+    const uint32_t colours[] = {strip0.Color(60, 0, 0), strip0.Color(0, 60, 0), strip0.Color(0, 0, 60)};
+    const char *names[] = {"RED", "GREEN", "BLUE"};
+    for (int k = 0; k < 3; k++)
+    {
+        strip0.fill(colours[k]);
+        strip1.fill(colours[k]);
+        uint32_t t = micros();
+        strip0.show();
+        strip1.show();
+        Serial.printf("[DIAG] show() %s, took %u us (225 px should take ~7000 us)\n", names[k], (unsigned)(micros() - t));
+        delay(1500);
+    }
+    Serial.println("[DIAG] Blue stays on. Type 'auto' to resume normal operation.");
+}
+
+// pin: hold the data pins at a fixed level so you can measure them with a multimeter
+// at the DIN of the FIRST LED of each strip. Reboot afterwards.
+void diag_pin()
+{
+    vTaskSuspend(Task1);
+    pinMode(RGB_PIN_BD, OUTPUT);
+    pinMode(RGB_PIN_IC, OUTPUT);
+    Serial.println("[DIAG] Data pins 13 and 12 HIGH for 10 s: measure DIN of the first LED vs GND (expect ~3.3 V)");
+    digitalWrite(RGB_PIN_BD, HIGH);
+    digitalWrite(RGB_PIN_IC, HIGH);
+    delay(10000);
+    Serial.println("[DIAG] Data pins LOW for 10 s (expect ~0 V)");
+    digitalWrite(RGB_PIN_BD, LOW);
+    digitalWrite(RGB_PIN_IC, LOW);
+    delay(10000);
+    Serial.println("[DIAG] Pin test done. Reboot the board to return to normal.");
 }
 
 void handle_serial_command(String cmd)
@@ -135,11 +188,21 @@ void handle_serial_command(String cmd)
         LED_all_off();
         Serial.println("[CMD] All LEDs OFF (type 'auto' to return to the model)");
     }
+    else if (cmd == "raw")
+        diag_raw();
+    else if (cmd == "pin")
+        diag_pin();
     else if (cmd == "auto")
     {
+        vTaskResume(Task1); // in case 'raw' suspended it
         LED_auto();
         input_changed = true; // recalculate model so LEDs get fresh values
         Serial.println("[CMD] Back to normal model animation");
+    }
+    else if (sscanf(cmd.c_str(), "gain %d", &n) == 1)
+    {
+        led_gain = constrain(n, 1, 16);
+        Serial.printf("[CMD] Model LED gain x%u (pixel level = 16 x intensity x gain, max 255; 1 = original)\n", led_gain);
     }
     else if (sscanf(cmd.c_str(), "bright %d", &n) == 1)
     {
@@ -152,13 +215,17 @@ void handle_serial_command(String cmd)
         print_help();
 }
 
-// Non-blocking: collects characters until Enter.
+// Non-blocking: collects characters until Enter, OR until no new character
+// has arrived for 100 ms (for serial monitors that send no line ending).
+#define CMD_IDLE_TIMEOUT_MS 100
 void poll_serial_commands()
 {
     static String line;
+    static uint32_t last_char_ms = 0;
     while (Serial.available())
     {
         char c = Serial.read();
+        last_char_ms = millis();
         if (c == '\n' || c == '\r')
         {
             handle_serial_command(line);
@@ -166,6 +233,11 @@ void poll_serial_commands()
         }
         else if (line.length() < 40)
             line += c;
+    }
+    if (line.length() > 0 && (millis() - last_char_ms) > CMD_IDLE_TIMEOUT_MS)
+    {
+        handle_serial_command(line);
+        line = "";
     }
 }
 

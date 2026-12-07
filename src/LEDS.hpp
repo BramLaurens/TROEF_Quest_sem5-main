@@ -2,7 +2,7 @@
 #define LEDS_P
 
 #include <Arduino.h>
-#include <FastLED_NeoPixel.h>
+#include <Adafruit_NeoPixel.h> // switched from FastLED_NeoPixel: FastLED sent no data on this ESP32 core (the 'neo' test proved the hardware works)
 
 // LED debug output: see DEBUG_LED_VALUES in global.h
 #define indicator true
@@ -28,12 +28,24 @@ byte LED_STRIP[8][21] = {0};
 
 // Adafruit libary required assignment.
 // Adafruit_NeoPixel strip0 = Adafruit_NeoPixel(NUMPIXELS0, RGB_PIN_BD, NEO_GRB + NEO_KHZ800);
-FastLED_NeoPixel<NUMPIXELS0, RGB_PIN_BD, NEO_GRB + NEO_KHZ800> strip0;
+Adafruit_NeoPixel strip0(NUMPIXELS0, RGB_PIN_BD, NEO_GRB + NEO_KHZ800);
 
 // Adafruit_NeoPixel strip1 = Adafruit_NeoPixel(NUMPIXELS, RGB_PIN_IC, NEO_GRB + NEO_KHZ800);
-FastLED_NeoPixel<NUMPIXELS_IC, RGB_PIN_IC, NEO_GRB + NEO_KHZ800> strip1;
+Adafruit_NeoPixel strip1(NUMPIXELS_IC, RGB_PIN_IC, NEO_GRB + NEO_KHZ800);
 
 byte cycle[8] = {0};
+
+// Model brightness -> pixel level. The model gives an intensity 0..15 per
+// connection; the original code outputs 16 * intensity (max 240), and that
+// is still the default (gain 1 = identical to the original behaviour).
+// 'gain N' on the serial port multiplies it for testing (capped at 255).
+#define LED_DEFAULT_GAIN 1
+volatile uint8_t led_gain = LED_DEFAULT_GAIN;
+inline uint8_t led_level(byte intensity)
+{
+    uint16_t v = (uint16_t)16 * intensity * led_gain;
+    return v > 255 ? 255 : v;
+}
 
 void LED_Setup();
 void LED_update_all();
@@ -218,13 +230,13 @@ void LED_show(byte strip_id, byte led_id, byte color, byte intensity)
         strip0.setPixelColor(led_id, strip0.Color(0, 0, 0)); // off
         break;
     case 1:
-        strip0.setPixelColor(led_id, strip0.Color((16 * intensity), 0, 0)); // green
+        strip0.setPixelColor(led_id, strip0.Color(led_level(intensity), 0, 0)); // green
         break;
     case 2:
-        strip0.setPixelColor(led_id, strip0.Color(0, (16 * intensity), 0)); // red
+        strip0.setPixelColor(led_id, strip0.Color(0, led_level(intensity), 0)); // red
         break;
     case 3:
-        strip0.setPixelColor(led_id, strip0.Color(0, 0, (16 * intensity))); // blue
+        strip0.setPixelColor(led_id, strip0.Color(0, 0, led_level(intensity))); // blue
         break;
     case 4:
         strip0.setPixelColor(led_id, strip0.Color(100, 65, 0)); // orange

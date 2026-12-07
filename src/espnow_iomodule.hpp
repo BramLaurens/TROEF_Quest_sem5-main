@@ -14,8 +14,8 @@ void esp_send_kpis(byte ObjectId[9], bool Subobjects[9][6], byte kpis[3], float 
 
 // Touch1 MAC-Adres: A8:42:E3:8F:86:50
 // Touch2 MAC-Adres: A8:42:E3:8F:90:B8
-// uint8_t broadcastAddress[] = {0xA8, 0x42, 0xE3, 0x8F, 0x86, 0x50}; // Touch1
-uint8_t broadcastAddress[] = {0xA8, 0x42, 0xE3, 0x8F, 0x90, 0xB8}; // Touch2
+uint8_t broadcastAddress[] = {0xA8, 0x42, 0xE3, 0x8F, 0x86, 0x50}; // Touch1
+//uint8_t broadcastAddress[] = {0xA8, 0x42, 0xE3, 0x8F, 0x90, 0xB8}; // Touch2
 
 typedef struct struct_message_1
 { // incomming message with kpi values
