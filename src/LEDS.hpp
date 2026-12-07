@@ -4,7 +4,7 @@
 #include <Arduino.h>
 #include <FastLED_NeoPixel.h>
 
-#define DEBUG_LED false
+// LED debug output: see DEBUG_LED_VALUES in global.h
 #define indicator true
 
 // First part of NeoPixel REQUIRMENTS
@@ -141,7 +141,7 @@ void LED_update(byte strip_id)
         strip1.setPixelColor(i, 255, 0, 0);
     }
 
-    for (byte i; i < NUMPIXELS; i++)
+    for (byte i = 0; i < NUMPIXELS; i++) // FIX: i was not initialised (undefined start value)
     {
         if (con && ((cycle[strip_id] == 0) || (cycle[strip_id] == 10)))
             LED_show(strip_id, i, 4, 15); // congestion
@@ -268,6 +268,68 @@ byte get_intensity(short data)
     short intensity = data << 12;
     intensity = intensity >> 12;
     return intensity;
+}
+
+// =====================================================================
+//  LED TEST MODE (serial commands "on", "off", "auto", "bright", "status")
+//  Lets you test the LED hardware without the model. All strip writes and
+//  show() calls stay in the LED task (Task1), so the two cores never touch
+//  the strips at the same time. The loop() only sets these flags.
+// =====================================================================
+volatile bool led_test_mode = false;       // true = model animation paused, test colour shown
+volatile uint8_t led_test_r = 255, led_test_g = 255, led_test_b = 255;
+volatile uint8_t led_brightness = 255;     // global brightness (applied by the LED task)
+volatile uint32_t led_task_loops = 0;      // increments every LED task cycle (heartbeat)
+volatile uint32_t led_show_us = 0;         // duration of the last show() of both strips
+
+void LED_all_on(uint8_t r, uint8_t g, uint8_t b)
+{
+    led_test_r = r;
+    led_test_g = g;
+    led_test_b = b;
+    led_test_mode = true;
+}
+
+void LED_all_off() { LED_all_on(0, 0, 0); }
+
+void LED_auto() { led_test_mode = false; } // back to normal model animation
+
+// Called from the LED task only.
+void LED_test_render()
+{
+    for (int i = 0; i < NUMPIXELS0; i++)
+        strip0.setPixelColor(i, strip0.Color(led_test_r, led_test_g, led_test_b));
+    for (int i = 0; i < NUMPIXELS_IC; i++)
+        strip1.setPixelColor(i, strip1.Color(led_test_r, led_test_g, led_test_b));
+
+    uint32_t t = micros();
+    strip0.show();
+    strip1.show(); // in test mode the "led slang" is driven regardless of IC_PIN_ROLE
+    led_show_us = micros() - t;
+}
+
+// One cycle of the LED task: test colour or normal animation.
+void LED_task_cycle()
+{
+    static uint8_t applied_brightness = 255;
+    if (applied_brightness != led_brightness)
+    {
+        applied_brightness = led_brightness;
+        strip0.setBrightness(applied_brightness);
+        strip1.setBrightness(applied_brightness);
+    }
+
+    if (led_test_mode)
+    {
+        LED_test_render();
+    }
+    else
+    {
+        uint32_t t = micros();
+        LED_update_all();
+        led_show_us = micros() - t;
+    }
+    led_task_loops++;
 }
 
 #endif

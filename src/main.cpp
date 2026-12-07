@@ -8,7 +8,7 @@
 #include <esp_now.h>
 #include "espnow_iomodule.hpp"
 
-#define DEBUG_MAIN false
+// All debug switches live in global.h
 
 float kpi_values[3] = {0};
 byte kpis[3] = {0};
@@ -18,10 +18,54 @@ byte TempHWconfig[max_variables] = {0};
 TaskHandle_t Task1;
 
 void Task1code(void *pvParameters);
+void print_help();
+void poll_serial_commands();
 
 void setup()
 {
+    // Debugging Serial port #1
+    Serial.begin(115200);
+    Serial.println();
+    Serial.println("[BOOT] Troef board starting");
 
+    Wire.begin();
+
+    // Interconnect Serial port #2
+    Serial2.begin(9600, SERIAL_8N1, IC_PIN_RX, IC_PIN_TX);
+    pinMode(IC_PIN_ROLE, INPUT);
+
+    // Set device as a Wi-Fi Station
+    WiFi.mode(WIFI_STA);
+    Serial.printf("[BOOT] MAC address: %s\n", WiFi.macAddress().c_str());
+
+    // Init ESP-NOW (errors are always printed)
+    if (esp_now_init() != ESP_OK)
+        Serial.println("[BOOT] ERROR: ESP-NOW init failed");
+
+    esp_now_register_recv_cb(OnDataRecv);
+    esp_now_register_send_cb(OnDataSent);
+
+    // Register peer
+    memcpy(peerInfo.peer_addr, broadcastAddress, 6);
+    peerInfo.channel = 0;
+    peerInfo.encrypt = false;
+    if (esp_now_add_peer(&peerInfo) != ESP_OK)
+        Serial.println("[BOOT] ERROR: failed to add ESP-NOW peer");
+
+    I2C_boot_scan();  // one-time overview of what answers on the I2C bus
+    mcp.begin_I2C();  // (moved before the first scan: IO expander must be initialised before it is read)
+    Update_HWconfig(); // first scan: prints an [OBJ] ADDED line for every object already on the board
+
+    LED_Setup();
+    strip0.clear();
+    strip0.show();
+    strip1.clear();
+    strip1.show();
+
+    setup_esp();
+
+    // LED animation task on core 0. Started last so it never touches the
+    // strips before LED_Setup() has run.
     xTaskCreatePinnedToCore(
         Task1code, /* Task function. */
         "Task1",   /* name of task. */
@@ -31,70 +75,103 @@ void setup()
         &Task1,    /* Task handle to keep track of created task */
         0);        /* pin task to core 0 */
 
-    Wire.begin();
+    Serial.println("[BOOT] Setup done. Waiting for objects to be added/removed...");
+    print_help();
+    input_changed = true; // run the model once with the boot configuration
+}
 
-    // Debugging Serial port #1
-    Serial.begin(115200);
+// =====================================================================
+//  Serial commands (type in the serial monitor, end with Enter)
+//    on            all LEDs full white (both strips)   !! see power note
+//    on R G B      all LEDs in one colour, e.g. "on 255 0 0"
+//    off           all LEDs off (test mode stays active)
+//    auto          back to normal model animation
+//    bright N      global brightness 0..255 (also in normal mode)
+//    status        LED task / RTOS health check
+//    help          this list
+// =====================================================================
+void print_help()
+{
+    Serial.println("[CMD] on | on R G B | off | auto | bright N | status | help");
+}
 
-    // Interconnect Serial port #2
-    Serial2.begin(9600, SERIAL_8N1, IC_PIN_RX, IC_PIN_TX);
-    pinMode(IC_PIN_ROLE, INPUT);
+void print_status()
+{
+    uint32_t loops1 = led_task_loops;
+    delay(1000);
+    uint32_t loops2 = led_task_loops;
+    Serial.printf("[STATUS] LED mode: %s | brightness %u\n", led_test_mode ? "TEST" : "auto (model)", led_brightness);
+    Serial.printf("[STATUS] LED task cycles in last 1 s: %u (expect ~4-5; 0 = task stuck/dead)\n", (unsigned)(loops2 - loops1));
+    Serial.printf("[STATUS] Last LED update+show took %u us\n", (unsigned)led_show_us);
+    Serial.printf("[STATUS] LED task state %d (0 run,1 ready,2 blocked,3 suspended,4 deleted) | stack free %u bytes | loop() on core %d\n",
+                  (int)eTaskGetState(Task1), (unsigned)uxTaskGetStackHighWaterMark(Task1), xPortGetCoreID());
+    Serial.printf("[STATUS] IC_PIN_ROLE (led slang) = %d | free heap %u\n", digitalRead(IC_PIN_ROLE), ESP.getFreeHeap());
+    for (byte i = 0; i < max_modules; i++)
+        Serial.printf("[STATUS] Pos %u: object %u | led_array 0x%03X | intensity %u\n",
+                      i, HWconfig[i][0], (unsigned)(led_array[i] & 0xFFF), get_intensity(led_array[i]));
+}
 
-    // Set device as a Wi-Fi Station
-    WiFi.mode(WIFI_STA);
+void handle_serial_command(String cmd)
+{
+    cmd.trim();
+    cmd.toLowerCase();
+    if (cmd.length() == 0)
+        return;
 
-    Serial.print("MAC-Adres: ");
-    Serial.println(WiFi.macAddress());
-    // Init ESP-NOW
-    if (esp_now_init() != ESP_OK)
+    int r, g, b, n;
+    if (cmd == "on")
     {
-        Serial.println("Error initializing ESP-NOW");
+        LED_all_on(255, 255, 255);
+        Serial.println("[CMD] All LEDs ON (white, full). Note: ~290 LEDs full white can draw >15 A.");
+        Serial.println("[CMD] If the board resets or LEDs go weird, use e.g. 'bright 40' or 'on 255 0 0'.");
     }
+    else if (sscanf(cmd.c_str(), "on %d %d %d", &r, &g, &b) == 3)
+    {
+        LED_all_on(constrain(r, 0, 255), constrain(g, 0, 255), constrain(b, 0, 255));
+        Serial.printf("[CMD] All LEDs ON (%d,%d,%d)\n", r, g, b);
+    }
+    else if (cmd == "off")
+    {
+        LED_all_off();
+        Serial.println("[CMD] All LEDs OFF (type 'auto' to return to the model)");
+    }
+    else if (cmd == "auto")
+    {
+        LED_auto();
+        input_changed = true; // recalculate model so LEDs get fresh values
+        Serial.println("[CMD] Back to normal model animation");
+    }
+    else if (sscanf(cmd.c_str(), "bright %d", &n) == 1)
+    {
+        led_brightness = constrain(n, 0, 255);
+        Serial.printf("[CMD] Brightness %u\n", led_brightness);
+    }
+    else if (cmd == "status")
+        print_status();
     else
+        print_help();
+}
+
+// Non-blocking: collects characters until Enter.
+void poll_serial_commands()
+{
+    static String line;
+    while (Serial.available())
     {
-        Serial.println("ESP-NOW Initialized");
+        char c = Serial.read();
+        if (c == '\n' || c == '\r')
+        {
+            handle_serial_command(line);
+            line = "";
+        }
+        else if (line.length() < 40)
+            line += c;
     }
-
-    // Once ESPNow is successfully Init, we will register for Send CB to
-    // get the status of Trasnmitted packet
-    esp_now_register_recv_cb(OnDataRecv);
-    esp_now_register_send_cb(OnDataSent);
-
-    // Register peer
-    memcpy(peerInfo.peer_addr, broadcastAddress, 6);
-    peerInfo.channel = 0;
-    peerInfo.encrypt = false;
-
-    // Add peer
-    if (esp_now_add_peer(&peerInfo) != ESP_OK)
-    {
-        Serial.println("Failed to add peer");
-    }
-    else
-    {
-        Serial.println("Peer added");
-    }
-
-    Update_HWconfig();
-    mcp.begin_I2C();
-
-    Serial.println("led-setup");
-    LED_Setup();
-
-    Serial.println("led-update");
-
-    strip0.clear();
-    strip0.show();
-
-    strip1.clear();
-    strip1.show();
-
-    Serial.println("setup-done");
-    setup_esp();
 }
 
 void loop()
 {
+    poll_serial_commands();
     /////////////////////////////////////////////
     // Serial2 is used to comm with other boards
     // The message always a numerical value representing the current net use of the other board
@@ -104,23 +181,16 @@ void loop()
     {
         if (Serial2.read() == 'S')
         {
-            Serial.println("Received S");
             String message = Serial2.readStringUntil('\n');
-            Serial.println(message);
-
             int value = message.toFloat();
-            Serial.println("Received");
-            Serial.println(value);
+            DBG(DEBUG_INTERCONNECT, "[IC] Received S: '%s' -> %d\n", message.c_str(), value);
         }
         // external_community[2] = value;
         // external_values_changed = true;
     }
 
-    if (input_changed || Update_HWconfig() || external_values_changed)
+    if (Update_HWconfig() || input_changed || external_values_changed)
     {
-        // byte kpis[3] = {0};
-        //  float kpi_values[3] = {0};
-
         byte HWconfig_compressed[max_modules] = {0};
 
         for (byte i = 0; i < max_modules; i++)
@@ -135,26 +205,17 @@ void loop()
 
         model(HWconfig_compressed, Subobjects, led_array, kpis, kpi_values);
 
-        if (DEBUG_MAIN)
+#if DEBUG_LED_VALUES
+        for (byte i = 0; i < max_modules; i++)
         {
-            Serial.println("kpi value 1" + String(kpis[1]));
-            Serial.println("kpi value 2" + String(kpis[2]));
-            Serial.println("kpi value 3" + String(kpis[3]));
-            Serial.println("kpi value 1" + String(kpi_values[1]));
-            Serial.println("kpi value 2" + String(kpi_values[2]));
-            Serial.println("kpi value 3" + String(kpi_values[3]));
-            Serial.println("led array [0] " + String(led_array[0]));
-            Serial.println("led array [1] " + String(led_array[1]));
-            Serial.println("led array [2] " + String(led_array[2]));
-            Serial.println("led array [3] " + String(led_array[3]));
-            Serial.println("led array [4] " + String(led_array[4]));
-            Serial.println("led array [5] " + String(led_array[5]));
-            Serial.println("led array [6] " + String(led_array[6]));
-            Serial.println("led array [7] " + String(led_array[7]));
-            Serial.println("led array [8] " + String(led_array[8]));
-            Serial.println("ledslang =  " + String(led_array[9]));
-            Serial.println("Total model detection");
+            short v = led_array[i];
+            Serial.printf("[LED] Pos %u: raw 0x%03X | red %u | intensity %2u | dir %u | move %u | big %u | congestion %u\n",
+                          i, (unsigned)(v & 0xFFF), get_red_leds(v), get_intensity(v),
+                          bitRead(v, 8), bitRead(v, 9), bitRead(v, 10), bitRead(v, 11));
         }
+        Serial.printf("[KPI] congestion/selfcons %u | cost %u | co2 %u | cost value %.2f\n",
+                      kpis[0], kpis[1], kpis[2], kpi_values[1]);
+#endif
 
         for (int i = 0; i < 8; i++)
         {
@@ -172,7 +233,7 @@ void Task1code(void *pvParameters)
 {
     for (;;)
     {
-        LED_update_all();
+        LED_task_cycle(); // normal animation, or the test colour when in test mode
 
         delay(200);
     }

@@ -9,10 +9,12 @@ netto
 co2
 */
 
-#define debug_MODEL_DETAILED 0
-#define debug_MODEL_NETTOS 1
-#define debug_MODEL_KPIS 0
-#define debug_MODEL_Vis 0
+// All model debug output is controlled by DEBUG_MODEL in global.h
+#include "global.h"
+#define debug_MODEL_DETAILED DEBUG_MODEL
+#define debug_MODEL_NETTOS DEBUG_MODEL
+#define debug_MODEL_KPIS DEBUG_MODEL
+#define debug_MODEL_Vis DEBUG_MODEL
 
 // #define hour_view 1
 // byte hour = 13;
@@ -24,10 +26,7 @@ co2
 
 #define windmill_daily 12.0
 
-#define house_id 1
-#define windmill_id 4
-#define accu_id 3
-#define grid_id 2
+// object ids (house_id, ...) live in global.h
 
 #define accu_house_cap 4.0
 #define accu_house_speed 2.0
@@ -183,9 +182,8 @@ void model(byte ObjectId[9], bool Subobjects[9][6], short (&led_array)[9], byte 
             {
                 if (Subobjects[accu_pos[i]][j])
                     total_sub_accus++;
-                Serial.print("Community accus: ");
-                Serial.println(total_sub_accus);
             }
+            DBG(DEBUG_MODEL, "[MODEL] Community batteries on pos %u: %u\n", accu_pos[i], total_sub_accus);
             if (total_sub_accus > 0)
             {
                 if (firstaccu)
@@ -312,8 +310,9 @@ void model(byte ObjectId[9], bool Subobjects[9][6], short (&led_array)[9], byte 
     float DUMMY_grids_netto_totals_EXTERN[3] = {0};
     grids_netto_totals[2] += external_community[2];
 
-    Serial2.println(("netto grids total is") + String(grids_netto_totals[2]));
-    Serial2.println(("Externe community is") + String(external_community[2]));
+    // (debug text used to be printed to Serial2 here, i.e. sent to the OTHER board
+    //  over the interconnect. Moved to the debug port.)
+    DBG(DEBUG_MODEL, "[MODEL] netto grids total %.2f | external community %.2f\n", grids_netto_totals[2], external_community[2]);
     community_energy_help(local_grids_netto_totals, DUMMY_grids_netto_totals_EXTERN, grids_netto_totals);
 
 #if debug_MODEL_DETAILED
@@ -359,8 +358,7 @@ void model(byte ObjectId[9], bool Subobjects[9][6], short (&led_array)[9], byte 
 
             else
                 red_leds = temp_ratio * 7.0;
-            Serial.print("Temp ratio: ");
-            Serial.println(temp_ratio);
+            DBG(DEBUG_MODEL, "[MODEL] Temp ratio (hour): %.2f\n", temp_ratio);
             if (temp_ratio > 0.01 & red_leds == 0)
                 red_leds = 1;
         }
@@ -392,8 +390,7 @@ void model(byte ObjectId[9], bool Subobjects[9][6], short (&led_array)[9], byte 
                 temp_ratio += 1;
         }
         temp_ratio = temp_ratio / 24.0;
-        Serial.print("Temp ratio: ");
-        Serial.println(temp_ratio);
+        DBG(DEBUG_MODEL, "[MODEL] Temp ratio (day): %.2f\n", temp_ratio);
 
         //  Serial.print("TEMP: Grid total in: ");
         //  Serial.println(temp_grid_in);
@@ -911,8 +908,7 @@ void accu(float (&input)[24], float (&output)[24], float accu_cap, float accu_sp
             start_charging = i;
     }
 
-    Serial.print("ACCU start_charging time: ");
-    Serial.println(start_charging);
+    DBG(DEBUG_MODEL, "[MODEL] Accu start_charging hour: %d\n", start_charging);
 
     float last_charge = 0;
     float accu_charge = 0;
